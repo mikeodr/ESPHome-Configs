@@ -41,7 +41,12 @@ esphome:
     - wait_until:
         api.connected:
     - logger.log: API is connected!
-    - rtttl.play: "success:d=16,o=5,b=100:c,g,b"
+    # Only beep if the buzzer switch (restored from last boot) is on
+    - if:
+        condition:
+          switch.is_on: buzzer_enabled
+        then:
+        - rtttl.play: "success:d=16,o=5,b=100:c,g,b"
     - light.turn_on:
         id: activity_led
         brightness: 100%
@@ -49,7 +54,6 @@ esphome:
         green: 0%
         blue: 100%
         flash_length: 500ms
-    - switch.turn_on: buzzer_enabled
     - switch.turn_on: led_enabled
 
 # Define switches to control LED and buzzer from HA
