@@ -1,0 +1,24 @@
+substitutions:
+  name: home-assistant-voice-092541
+  friendly_name: Home Assistant Voice 092541
+
+packages:
+  Nabu Casa.Home Assistant Voice PE: "github://esphome/voice-kit/home-assistant-voice.yaml"
+
+esphome:
+  name: ${name}
+  name_add_mac_suffix: false
+  friendly_name: ${friendly_name}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: !secret dryer_energy_api_key
+
+ota:
+  platform: esphome
+  encryption:
