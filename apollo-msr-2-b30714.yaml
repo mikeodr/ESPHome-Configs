@@ -27,3 +27,8 @@ wifi:
 
 # Local web UI isn't used; saves ~31 KB flash. The captive portal still works.
 web_server: !remove
+
+esp32: # Merged into the package's esp32 block
+  framework:
+    advanced:
+      flash_chip: generic

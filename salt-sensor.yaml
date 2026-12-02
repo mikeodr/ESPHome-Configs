@@ -4,6 +4,10 @@ esphome:
 
 esp32:
   variant: esp32
+  framework:
+    advanced:
+      flash_chip: gd
+      sram1_as_iram: true
 
 # Enable logging
 logger:
