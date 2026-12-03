@@ -15,3 +15,9 @@ web_server: !remove
 ota:
   - id: !extend konnected_ota
     encryption:
+
+esp32:
+  framework:
+    advanced:
+      flash_chip: generic
+      sram1_as_iram: true

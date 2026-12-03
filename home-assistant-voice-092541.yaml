@@ -22,3 +22,8 @@ api:
 ota:
   platform: esphome
   encryption:
+
+esp32:
+  framework:
+    advanced:
+      flash_chip: generic
