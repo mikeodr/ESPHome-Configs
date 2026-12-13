@@ -1,3 +1,10 @@
+substitutions:
+  sensor_min_m: "0.05"
+  sensor_max_m: "1.20"
+  measurement_timeout_ms: "180000"
+  invalid_reading_limit: "3"
+  low_salt_hysteresis_percent: "5.0"
+
 esphome:
   name: salt-sensor
   friendly_name: salt-sensor
@@ -8,6 +15,10 @@ esp32:
     advanced:
       flash_chip: gd
       sram1_as_iram: true
+
+preferences:
+  # Calibration changes are rare and should survive an immediate power loss.
+  flash_write_interval: 1s
 
 # Enable logging
 logger:
@@ -41,6 +52,103 @@ button:
   - platform: restart
     name: Restart
 
+  - platform: template
+    name: "Set Current Distance as Full"
+    id: set_current_distance_as_full
+    icon: mdi:target
+    entity_category: config
+    on_press:
+      - if:
+          condition:
+            lambda: |-
+              return id(has_valid_measurement) &&
+                     id(distance_filtered).has_state() &&
+                     std::isfinite(id(distance_filtered).state) &&
+                     (!id(sensor_fault).has_state() || !id(sensor_fault).state);
+          then:
+            - number.set:
+                id: full_distance
+                value: !lambda return id(distance_filtered).state;
+          else:
+            - logger.log:
+                level: WARN
+                tag: calibration
+                format: "Set Current Distance as Full rejected: no valid filtered distance"
+
+  - platform: template
+    name: "Set Current Distance as Empty"
+    id: set_current_distance_as_empty
+    icon: mdi:target
+    entity_category: config
+    on_press:
+      - if:
+          condition:
+            lambda: |-
+              return id(has_valid_measurement) &&
+                     id(distance_filtered).has_state() &&
+                     std::isfinite(id(distance_filtered).state) &&
+                     (!id(sensor_fault).has_state() || !id(sensor_fault).state);
+          then:
+            - number.set:
+                id: empty_distance
+                value: !lambda return id(distance_filtered).state;
+          else:
+            - logger.log:
+                level: WARN
+                tag: calibration
+                format: "Set Current Distance as Empty rejected: no valid filtered distance"
+
+number:
+  - platform: template
+    name: "Full Distance"
+    id: full_distance
+    icon: mdi:arrow-up
+    entity_category: config
+    unit_of_measurement: "m"
+    device_class: distance
+    mode: box
+    min_value: 0.05
+    max_value: 1.20
+    step: 0.001
+    initial_value: 0.489
+    restore_value: true
+    optimistic: true
+    on_value:
+      - script.execute: evaluate_state
+
+  - platform: template
+    name: "Empty Distance"
+    id: empty_distance
+    icon: mdi:arrow-down
+    entity_category: config
+    unit_of_measurement: "m"
+    device_class: distance
+    mode: box
+    min_value: 0.05
+    max_value: 1.20
+    step: 0.001
+    initial_value: 0.550
+    restore_value: true
+    optimistic: true
+    on_value:
+      - script.execute: evaluate_state
+
+  - platform: template
+    name: "Low Salt Threshold"
+    id: low_salt_threshold
+    icon: mdi:gauge
+    entity_category: config
+    unit_of_measurement: "%"
+    mode: box
+    min_value: 5
+    max_value: 50
+    step: 1
+    initial_value: 20
+    restore_value: true
+    optimistic: true
+    on_value:
+      - script.execute: evaluate_state
+
 # Grove port on the M5 Atom Lite
 i2c:
   sda: 26
@@ -51,15 +159,149 @@ i2c:
 light:
   - platform: esp32_rmt_led_strip
     channel_colors: GRB
-    chipset: WS2812
+    chipset: SK6812
     num_leds: 1
     pin: 27
     id: atom_led
     name: Status Light
+    restore_mode: ALWAYS_OFF
+
+globals:
+  - id: has_valid_measurement
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: last_valid_measurement_ms
+    type: uint64_t
+    restore_value: false
+    initial_value: "0"
+  - id: consecutive_invalid_readings
+    type: int
+    restore_value: false
+    initial_value: "0"
+  # 0 = off/unknown, 1 = green, 2 = yellow, 3 = red
+  - id: last_led_mode
+    type: int
+    restore_value: false
+    initial_value: "-1"
+
+script:
+  - id: evaluate_state
+    mode: restart
+    then:
+      - lambda: |-
+          const uint64_t now_ms =
+              static_cast<uint64_t>(esp_timer_get_time()) / 1000ULL;
+          const uint64_t measurement_timeout = ${measurement_timeout_ms}ULL;
+
+          const bool initializing =
+              !id(has_valid_measurement) && now_ms < measurement_timeout;
+
+          bool fault = false;
+          if (!initializing) {
+            if (!id(has_valid_measurement)) {
+              fault = true;
+            } else if ((now_ms - id(last_valid_measurement_ms)) >= measurement_timeout) {
+              fault = true;
+            } else if (id(consecutive_invalid_readings) >= ${invalid_reading_limit}) {
+              fault = true;
+            }
+          }
+
+          if (!id(sensor_fault).has_state() || id(sensor_fault).state != fault) {
+            if (fault) {
+              ESP_LOGE("sensor", "Sensor Fault activated");
+            } else {
+              ESP_LOGI("sensor", "Sensor Fault cleared");
+            }
+            id(sensor_fault).publish_state(fault);
+          }
+
+          const float full = id(full_distance).state;
+          const float empty = id(empty_distance).state;
+          const bool calibration_valid =
+              std::isfinite(full) && std::isfinite(empty) &&
+              full < empty && (empty - full) >= 0.05f;
+
+          float salt_percent = NAN;
+          if (!fault && calibration_valid &&
+              id(distance_filtered).has_state() &&
+              std::isfinite(id(distance_filtered).state)) {
+            const float dist = id(distance_filtered).state;
+            salt_percent = ((empty - dist) / (empty - full)) * 100.0f;
+            salt_percent = std::max(0.0f, std::min(100.0f, salt_percent));
+          }
+
+          id(salt_level).publish_state(salt_percent);
+
+          const float threshold = id(low_salt_threshold).state;
+          bool low = false;
+          if (!fault && std::isfinite(salt_percent)) {
+            const bool was_low = id(low_salt).has_state() && id(low_salt).state;
+            if (was_low) {
+              low = salt_percent <= (threshold + ${low_salt_hysteresis_percent}f);
+            } else {
+              low = salt_percent <= threshold;
+            }
+          }
+
+          if (!id(low_salt).has_state() || id(low_salt).state != low) {
+            id(low_salt).publish_state(low);
+          }
+
+          // Update status LED only when mode changes, without writing to flash.
+          int led_mode = 0;
+          if (!fault && std::isfinite(salt_percent)) {
+            if (low) {
+              led_mode = 3;  // Red
+            } else if (salt_percent < threshold + 20.0f) {
+              led_mode = 2;  // Yellow
+            } else {
+              led_mode = 1;  // Green
+            }
+          }
+
+          if (led_mode != id(last_led_mode)) {
+            id(last_led_mode) = led_mode;
+            auto call = id(atom_led).make_call();
+            call.set_save(false);
+            if (led_mode == 0) {
+              call.set_state(false);
+            } else {
+              call.set_state(true);
+              call.set_brightness(0.25f);
+              if (led_mode == 1) {
+                call.set_rgb(0.0f, 1.0f, 0.0f);  // Green
+              } else if (led_mode == 2) {
+                call.set_rgb(1.0f, 1.0f, 0.0f);  // Yellow
+              } else {
+                call.set_rgb(1.0f, 0.0f, 0.0f);  // Red
+              }
+            }
+            call.perform();
+          }
+
+binary_sensor:
+  - platform: template
+    name: "Low Salt"
+    id: low_salt
+    icon: mdi:alert-outline
+    device_class: problem
+
+  - platform: template
+    name: "Sensor Fault"
+    id: sensor_fault
+    icon: mdi:alert-octagon-outline
+    device_class: problem
 
 sensor:
   - platform: uptime
     name: Uptime
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    entity_category: diagnostic
+    update_interval: 60s
 
   # Unfiltered readings, for diagnostics. Out-of-range readings show up as
   # "unknown" here; noisy weak-signal readings show up as scatter.
@@ -73,41 +315,54 @@ sensor:
     long_range: true
     accuracy_decimals: 3
 
+  # Invalid/out-of-range samples are rejected before the median.
+  # The timeout is last so its NaN reaches on_value unchanged.
   - platform: copy
     source_id: vl53l0x_raw
-    name: "Salt  Level"
-    unit_of_measurement: "%"
-    accuracy_decimals: 0
+    id: distance_filtered
+    name: "Filtered Distance"
+    entity_category: diagnostic
+    device_class: distance
+    state_class: measurement
+    accuracy_decimals: 3
     filters:
+      - lambda: |-
+          if (!std::isfinite(x) || x < ${sensor_min_m}f || x > ${sensor_max_m}f) {
+            if (id(consecutive_invalid_readings) < 1000) {
+              id(consecutive_invalid_readings) += 1;
+            }
+            return {};
+          }
+          id(has_valid_measurement) = true;
+          id(last_valid_measurement_ms) =
+              static_cast<uint64_t>(esp_timer_get_time()) / 1000ULL;
+          id(consecutive_invalid_readings) = 0;
+          return x;
       - median:
-          window_size: 60
-          send_every: 30
-      # A window with no valid readings yields NaN, which clamp would turn
-      # into 0% and trip the low-salt automation
-      - filter_out: nan
-      - calibrate_linear:
-          method: exact
-          datapoints:
-            # Distance from the sensor at the top of the tank (full)
-            - 0.489 -> 100
-            # Distance from the sensor at the bottom of the tank (empty)
-            - 0.68 -> 0
+          window_size: 11
+          send_every: 1
+          send_first_at: 1
+      - timeout:
+          timeout: 180s
+          value: !lambda return NAN;
+    on_value:
+      - script.execute: evaluate_state
+
+  - platform: template
+    name: "Salt Level"
+    id: salt_level
+    icon: mdi:percent
+    unit_of_measurement: "%"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
       - delta:
           min_value: 2.0
-      - clamp:
-          min_value: 0
-          max_value: 100
-    # Set the LED colour from the published salt level
-    on_value:
-      then:
-        - lambda: |-
-            auto call = id(atom_led).turn_on();
-            call.set_brightness(0.25);
-            if (x >= 45) {
-              call.set_rgb(0.0, 1.0, 0.0);  // Green: 45-100%
-            } else if (x >= 25) {
-              call.set_rgb(1.0, 1.0, 0.0);  // Yellow: 25-45%
-            } else {
-              call.set_rgb(1.0, 0.0, 0.0);  // Red: 0-25%
-            }
-            call.perform();
+
+interval:
+  # Covers repeated invalid readings and the no-valid-reading-at-boot gap in
+  # ESPHome's timeout filter, which only starts after its first input.
+  - interval: 5s
+    then:
+      - script.execute: evaluate_state
