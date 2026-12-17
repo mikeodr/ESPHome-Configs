@@ -1,0 +1,59 @@
+substitutions:
+  name: everything-presence-pro-e8e468
+  friendly_name: Basement EP Pro
+
+packages:
+  # Variant must match the hardware: wifi, wifi-ble, wifi-co2 or wifi-ble-co2
+  EverythingSmartTechnology.Everything Presence Pro: github://EverythingSmartHome/everything-presence-pro/everything-presence-pro-wifi-ble.yaml@main
+
+esphome:
+  name: ${name}
+  name_add_mac_suffix: false
+  friendly_name: ${friendly_name}
+
+api:
+  encryption:
+    key: !secret everything_presence_pro_e8e468_api_key
+
+# Upstream's entry has no id to !extend, so this merges with it by port
+# (ESPHome logs a "Found and merged multiple configurations" warning)
+ota:
+  - platform: esphome
+    encryption:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+update:
+  - id: !extend update_http_request
+    internal: true
+    update_interval: never
+
+# The firmware variant switcher (selects + Apply Update) only fetches vendor
+# builds from the internet
+select:
+  - id: !extend firmware_network
+    internal: true
+  - id: !extend firmware_co2
+    internal: true
+  - id: !extend firmware_ble
+    internal: true
+
+button:
+  - id: !extend apply_update
+    internal: true
+
+# Only needed for first-time setup of the stock firmware
+improv_serial: !remove
+# Upstream still uses the deprecated key, so ESPHome warns even though it's removed
+esp32_improv: !remove
+dashboard_import: !remove
+
+esp32:
+  framework:
+    advanced:
+      flash_chip: generic
+      # Values reported by the device at boot
+      minimum_chip_revision: "3.1"
+      sram1_as_iram: true
