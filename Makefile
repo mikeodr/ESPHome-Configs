@@ -4,7 +4,8 @@
 #   make build                Compile all configs (esphome compile)
 #   make test CONFIGS="a.yaml b.yaml"   Limit to specific configs
 #   make build SECRETS=secrets.yaml     Use real secrets instead of generated dummy ones
-#   make ESPHOME_VERSION=latest test    Use the newest ESPHome release
+#   make ESPHOME_VERSION=2026.12.0 test Pin a specific ESPHome release (default: latest)
+#   make -s esphome-version             Resolved ESPHome version (queries PyPI for latest)
 #   make -s python-version              Minimum Python the ESPHome version requires
 #   make size                 Re-print the memory summary from the last build
 #   make prune                Remove SDKs this ESPHome version no longer uses
@@ -13,7 +14,7 @@
 # Configs are staged into $(STAGE_DIR) with a generated dummy secrets.yaml
 # (or $(SECRETS) if provided), so a real secrets.yaml in the repo is never touched.
 
-ESPHOME_VERSION ?= 2026.12.0
+ESPHOME_VERSION ?= latest
 PYTHON          ?= python3
 VENV            ?= .venv
 SECRETS         ?=
@@ -26,37 +27,55 @@ ESPHOME := $(VENV)/bin/esphome
 SHELL := /bin/bash
 
 ifeq ($(ESPHOME_VERSION),latest)
-ESPHOME_SPEC := esphome
-PYPI_URL     := https://pypi.org/pypi/esphome/json
+PYPI_URL := https://pypi.org/pypi/esphome/json
 else
-ESPHOME_SPEC := esphome==$(ESPHOME_VERSION)
-PYPI_URL     := https://pypi.org/pypi/esphome/$(ESPHOME_VERSION)/json
+PYPI_URL := https://pypi.org/pypi/esphome/$(ESPHOME_VERSION)/json
 endif
 
-# Stamp per version so changing ESPHOME_VERSION reinstalls
-ESPHOME_STAMP := $(VENV)/.esphome-$(ESPHOME_VERSION)
-
-.PHONY: all tools test build _compile size stage version python-version prune clean distclean
+.PHONY: all tools test build _compile size stage version esphome-version python-version prune clean distclean
 
 all: test
 
-tools: $(ESPHOME_STAMP)
-
-$(ESPHOME_STAMP):
-	@if command -v uv >/dev/null 2>&1; then \
-		[ -x $(VENV)/bin/python ] || uv venv -q --python $(PYTHON) $(VENV); \
-		VIRTUAL_ENV=$(VENV) uv pip install -q --upgrade "$(ESPHOME_SPEC)"; \
-	else \
-		[ -x $(VENV)/bin/python ] || $(PYTHON) -m venv $(VENV); \
-		$(VENV)/bin/pip install -q --upgrade pip; \
-		$(VENV)/bin/pip install -q --upgrade "$(ESPHOME_SPEC)"; \
+# Resolve ESPHOME_VERSION (querying PyPI when 'latest') and install/upgrade
+# .venv only when the resolved version changes. Falls back to an existing
+# .venv install if offline.
+tools:
+	@ver="$(ESPHOME_VERSION)"; \
+	if [ "$$ver" = "latest" ]; then \
+		ver=$$(curl -fsSL "$(PYPI_URL)" 2>/dev/null | $(PYTHON) -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null) || true; \
+		if [ -z "$$ver" ]; then \
+			if [ -x "$(ESPHOME)" ]; then \
+				echo "Warning: could not reach PyPI; using installed $$($(ESPHOME) version)"; \
+				exit 0; \
+			fi; \
+			echo "Error: could not resolve latest ESPHome version from PyPI"; exit 1; \
+		fi; \
+	fi; \
+	stamp="$(VENV)/.esphome-$$ver"; \
+	if [ ! -f "$$stamp" ]; then \
+		if command -v uv >/dev/null 2>&1; then \
+			[ -x "$(VENV)/bin/python" ] || uv venv -q --python "$(PYTHON)" "$(VENV)"; \
+			VIRTUAL_ENV="$(VENV)" uv pip install -q --upgrade "esphome==$$ver"; \
+		else \
+			[ -x "$(VENV)/bin/python" ] || "$(PYTHON)" -m venv "$(VENV)"; \
+			"$(VENV)/bin/pip" install -q --upgrade pip; \
+			"$(VENV)/bin/pip" install -q --upgrade "esphome==$$ver"; \
+		fi; \
+		rm -f "$(VENV)"/.esphome-*; \
+		touch "$$stamp"; \
+		"$(ESPHOME)" version; \
 	fi
-	@rm -f $(VENV)/.esphome-*
-	@touch $@
-	@$(ESPHOME) version
 
 version: tools
 	@$(ESPHOME) version
+
+# Resolved ESPHome version (queries PyPI when ESPHOME_VERSION=latest)
+esphome-version:
+	@if [ "$(ESPHOME_VERSION)" = "latest" ]; then \
+		curl -fsSL "$(PYPI_URL)" | $(PYTHON) -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])'; \
+	else \
+		printf '%s\n' "$(ESPHOME_VERSION)"; \
+	fi
 
 # Lower bound of ESPHome's requires_python on PyPI (e.g. ">=3.12.0,<3.16" -> 3.12),
 # so CI's Python tracks ESPHome instead of a hardcoded version

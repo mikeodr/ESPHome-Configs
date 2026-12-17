@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       esphome_version:
-        description: "ESPHome version (e.g. 2026.12.0, or 'latest'); blank uses the Makefile default"
+        description: "ESPHome version (e.g. 2026.12.1); blank auto-detects latest from PyPI"
         required: false
         default: ""
   push:
@@ -12,16 +12,14 @@ on:
   pull_request:
   schedule:
     # Run on the 15th of the month at 9am against the newest ESPHome release,
-    # to catch upstream breakage before upgrading the pinned version
+    # to catch upstream breakage proactively
     - cron: '0 9 15 * *'
 
 permissions:
   contents: read
 
 env:
-  # Scheduled runs use the newest release; otherwise the manual input or the
-  # version pinned in the Makefile
-  ESPHOME_VERSION_ARG: ${{ github.event_name == 'schedule' && 'ESPHOME_VERSION=latest' || (inputs.esphome_version != '' && format('ESPHOME_VERSION={0}', inputs.esphome_version) || '') }}
+  ESPHOME_VERSION_ARG: ${{ inputs.esphome_version != '' && format('ESPHOME_VERSION={0}', inputs.esphome_version) || '' }}
 
 jobs:
   test:
@@ -29,22 +27,26 @@ jobs:
     # Config validation is light; the single-CPU runner (15 min job limit) is enough
     runs-on: ubuntu-slim
     outputs:
-      python-version: ${{ steps.python.outputs.version }}
+      esphome-version: ${{ steps.versions.outputs.esphome-version }}
+      python-version: ${{ steps.versions.outputs.python-version }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Python version required by ESPHome
-        id: python
+      - name: Resolve ESPHome and Python versions
+        id: versions
         run: |
-          version=$(make -s python-version ${{ env.ESPHOME_VERSION_ARG }})
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          esphome_version=$(make -s esphome-version ${{ env.ESPHOME_VERSION_ARG }})
+          python_version=$(make -s python-version ESPHOME_VERSION="$esphome_version")
+          echo "esphome-version=$esphome_version" >> "$GITHUB_OUTPUT"
+          echo "python-version=$python_version" >> "$GITHUB_OUTPUT"
+          echo "Resolved ESPHome $esphome_version (Python >= $python_version)"
       - uses: actions/setup-python@v7.1.0
         with:
-          python-version: ${{ steps.python.outputs.version }}
+          python-version: ${{ steps.versions.outputs.python-version }}
           cache: pip
           cache-dependency-path: Makefile
-      - run: make test ${{ env.ESPHOME_VERSION_ARG }}
+      - run: make test ESPHOME_VERSION=${{ steps.versions.outputs.esphome-version }}
 
   build:
     name: Compile configs
@@ -66,10 +68,11 @@ jobs:
           path: |
             ~/.platformio
             .build/stage/.esphome
-          key: esphome-build-${{ hashFiles('Makefile') }}-${{ github.sha }}
+          key: esphome-build-${{ needs.test.outputs.esphome-version }}-${{ hashFiles('Makefile') }}-${{ github.sha }}
           restore-keys: |
-            esphome-build-${{ hashFiles('Makefile') }}-
-      - run: make build ${{ env.ESPHOME_VERSION_ARG }}
+            esphome-build-${{ needs.test.outputs.esphome-version }}-${{ hashFiles('Makefile') }}-
+            esphome-build-${{ needs.test.outputs.esphome-version }}-
+      - run: make build ESPHOME_VERSION=${{ needs.test.outputs.esphome-version }}
 
   # Fails when .github/workflows/actions.lock is out of sync with the
   # workflows or a locked pin no longer verifies upstream.
