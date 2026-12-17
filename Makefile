@@ -3,18 +3,20 @@
 #   make test                 Validate all configs (esphome config)
 #   make build                Compile all configs (esphome compile)
 #   make test CONFIGS="a.yaml b.yaml"   Limit to specific configs
-#   make build SECRETS=secrets.yaml     Use real secrets instead of test_secrets
+#   make build SECRETS=secrets.yaml     Use real secrets instead of generated dummy ones
 #   make ESPHOME_VERSION=latest test    Use the newest ESPHome release
 #   make -s python-version              Minimum Python the ESPHome version requires
 #   make size                 Re-print the memory summary from the last build
+#   make prune                Remove SDKs this ESPHome version no longer uses
+#                             (make prune DRY_RUN=1 to only list them)
 #
-# Configs are staged into $(STAGE_DIR) with $(SECRETS) copied in as
-# secrets.yaml, so a real secrets.yaml in the repo is never touched.
+# Configs are staged into $(STAGE_DIR) with a generated dummy secrets.yaml
+# (or $(SECRETS) if provided), so a real secrets.yaml in the repo is never touched.
 
-ESPHOME_VERSION ?= 2026.11.0
+ESPHOME_VERSION ?= 2026.12.0
 PYTHON          ?= python3
 VENV            ?= .venv
-SECRETS         ?= test_secrets
+SECRETS         ?=
 STAGE_DIR       ?= .build/stage
 LOG_DIR         ?= .build/logs
 CONFIGS         ?= $(filter-out secrets.yaml,$(wildcard *.yaml))
@@ -34,7 +36,7 @@ endif
 # Stamp per version so changing ESPHOME_VERSION reinstalls
 ESPHOME_STAMP := $(VENV)/.esphome-$(ESPHOME_VERSION)
 
-.PHONY: all tools test build _compile size stage version python-version clean distclean
+.PHONY: all tools test build _compile size stage version python-version prune clean distclean
 
 all: test
 
@@ -64,17 +66,55 @@ python-version:
 		m = re.search(r">=\s*(\d+\.\d+)", spec); \
 		sys.exit("No lower bound in requires_python: " + repr(spec)) if not m else print(m.group(1))'
 
+# Generates a dummy secrets.yaml from every !secret referenced in $(CONFIGS)
+# when SECRETS is not set, so new devices don't need a tracked test_secrets file.
+define GEN_SECRETS_PY
+import pathlib, re, sys
+
+out, *paths = sys.argv[1:]
+dummy_key = "nJX0SsPdO8Ubsdigy9p5delJ4e1oHJ+nYJFy8izaZjU="
+secrets = {
+    "ssid": '"placeholder"',
+    "password": '"placeholder"',
+    "wifi_ssid": '"placeholder"',
+    "wifi_password": '"placeholder"',
+    "fallback_password": '"placeholder"',
+    "domain": ".foo.io",
+}
+pat = re.compile(r"^\s*(?:-\s*)?([A-Za-z0-9_-]+)?\s*:?\s*!secret\s+([A-Za-z0-9_.-]+)")
+for path in paths:
+    for line in pathlib.Path(path).read_text().splitlines():
+        m = pat.search(line.split("#", 1)[0])
+        if not m:
+            continue
+        field, name = m.group(1) or "", m.group(2)
+        if name in secrets:
+            continue
+        if field == "key" or name.endswith("_key"):
+            secrets[name] = dummy_key
+        elif field == "domain" or name.endswith("_domain"):
+            secrets[name] = ".foo.io"
+        else:
+            secrets[name] = '"placeholder"'
+pathlib.Path(out).write_text("".join(f"{k}: {v}\n" for k, v in sorted(secrets.items())))
+endef
+export GEN_SECRETS_PY
+
 # Copy the repo (minus build artifacts) into the stage dir. The stage's own
 # .esphome/ cache is preserved between runs to speed up compiles.
 stage:
-	@test -f $(SECRETS) || { echo "Secrets file '$(SECRETS)' not found"; exit 1; }
 	@mkdir -p $(STAGE_DIR)
 	@rsync -a --delete \
 		--exclude '/.git/' --exclude '/.venv/' --exclude '/.build/' \
 		--exclude '/.esphome/' --exclude '/secrets.yaml' \
 		--filter 'protect /.esphome/' --filter 'protect /secrets.yaml' \
 		./ $(STAGE_DIR)/
-	@cp $(SECRETS) $(STAGE_DIR)/secrets.yaml
+	@if [ -n "$(SECRETS)" ]; then \
+		test -f "$(SECRETS)" || { echo "Secrets file '$(SECRETS)' not found"; exit 1; }; \
+		cp "$(SECRETS)" $(STAGE_DIR)/secrets.yaml; \
+	else \
+		$(PYTHON) -c "$$GEN_SECRETS_PY" $(STAGE_DIR)/secrets.yaml $(CONFIGS); \
+	fi
 
 # Run an esphome command over each config, report all failures at the end.
 # Output is also logged to $(LOG_DIR)/<config>.<cmd>.log for the size summary.
@@ -125,6 +165,11 @@ size:
 					(ota != "-" && ota + 0 < 0) ? "  <-- OTA at risk" : "" \
 			}' $$log; \
 	done
+
+# Old framework installs (e.g. ESP-IDF 5.x after the 6.x switch) are
+# otherwise kept in ~/.cache/esphome forever
+prune: tools
+	$(ESPHOME) prune $(if $(DRY_RUN),--dry-run)
 
 clean:
 	rm -rf .build

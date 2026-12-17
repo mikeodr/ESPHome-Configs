@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       esphome_version:
-        description: "ESPHome version (e.g. 2026.11.0, or 'latest'); blank uses the Makefile default"
+        description: "ESPHome version (e.g. 2026.12.0, or 'latest'); blank uses the Makefile default"
         required: false
         default: ""
   push:
