@@ -32,3 +32,11 @@ esp32: # Merged into the package's esp32 block
   framework:
     advanced:
       flash_chip: generic
+
+preferences:
+  flash_write_interval: 60min
+
+number:
+  - id: !extend ltr390_update_interval
+    disabled_by_default: false
+    initial_value: 5

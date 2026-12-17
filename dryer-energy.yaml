@@ -96,3 +96,6 @@ script:
       - output.turn_on: power_led_output
       - delay: 100ms
       - output.turn_off: power_led_output
+
+preferences:
+  flash_write_interval: 60min

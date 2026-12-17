@@ -54,3 +54,6 @@ captive_portal:
 logger:
   baud_rate: 0
   level: INFO
+
+preferences:
+  flash_write_interval: 60min

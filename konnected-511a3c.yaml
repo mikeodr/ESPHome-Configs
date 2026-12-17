@@ -21,3 +21,6 @@ esp32:
     advanced:
       flash_chip: generic
       sram1_as_iram: true
+
+preferences:
+  flash_write_interval: 60min

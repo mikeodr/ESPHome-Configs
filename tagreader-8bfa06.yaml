@@ -19,3 +19,6 @@ wifi:
 # Only needed for first-time setup of the stock firmware
 improv_serial: !remove
 dashboard_import: !remove
+
+preferences:
+  flash_write_interval: 60min

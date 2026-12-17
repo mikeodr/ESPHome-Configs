@@ -49,3 +49,6 @@ status_led:
   pin:
     number: GPIO13
     inverted: true
+
+preferences:
+  flash_write_interval: 60min

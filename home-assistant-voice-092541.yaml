@@ -27,3 +27,6 @@ esp32:
   framework:
     advanced:
       flash_chip: generic
+
+preferences:
+  flash_write_interval: 60min
