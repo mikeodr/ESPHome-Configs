@@ -1,38 +1,19 @@
----
 substitutions:
-  id_prefix: ratgdov25
-  uart_tx_pin: D1
-  uart_rx_pin: D2
-  input_obst_pin: D7
-  status_door_pin: D0
-  status_obstruction_pin: D8
-  dry_contact_open_pin: D5
-  dry_contact_close_pin: D6
-  dry_contact_light_pin: D3
   name: ratgarage-6ee702
   friendly_name: ratgarage
+
+packages:
+  ratgdo.esphome: github://ratgdo/esphome-ratgdo/v25board_esp8266_d1_mini_lite.yaml@main
 
 esphome:
   name: ${name}
   name_add_mac_suffix: false
   friendly_name: ${friendly_name}
-  project:
-    name: ratgdo.esphome
-    version: "2.5"
-
-esp8266:
-  board: d1_mini_lite
-  restore_from_flash: true
-
-packages:
-  remote_package:
-    url: https://github.com/ratgdo/esphome-ratgdo
-    files: [base.yaml]
-    refresh: 1s
 
 ota:
-  platform: esphome
-  encryption:
+  - id: !extend ratgdov25_ratgdo_ota
+    encryption:
+  - id: !remove ratgdov25_ratgdo_ota_ws
 
 api:
   id: api_server
@@ -51,9 +32,13 @@ wifi:
 
 captive_portal:
 
+# Unused on this unit; removed to save flash/RAM on ESP8266 (1 MB flash)
+web_server: !remove
+improv_serial: !remove
+dashboard_import: !remove
+time: !remove
+
 logger:
   baud_rate: 0
   level: INFO
 
-preferences:
-  flash_write_interval: 60min
